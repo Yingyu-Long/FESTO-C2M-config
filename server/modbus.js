@@ -160,28 +160,57 @@ export class ModbusClient {
     // FC43/14 basic identification: vendor, product code and revision.
     for (let page = 0; page < 256; page++) {
       const response = await this.request(Buffer.from([43, 14, 1, next]));
-      if (response.length < 7 || response[1] !== 14 || response[2] !== 1 ||
-          ![0, 255].includes(response[4]))
-        throw new ModbusError("Invalid device identification response", "PROTOCOL_ERROR");
+      if (
+        response.length < 7 ||
+        response[1] !== 14 ||
+        response[2] !== 1 ||
+        ![0, 255].includes(response[4])
+      )
+        throw new ModbusError(
+          "Invalid device identification response",
+          "PROTOCOL_ERROR",
+        );
       let offset = 7;
       for (let i = 0; i < response[6]; i++) {
         if (offset + 2 > response.length)
-          throw new ModbusError("Truncated identification object", "PROTOCOL_ERROR");
-        const id = response[offset++], length = response[offset++];
+          throw new ModbusError(
+            "Truncated identification object",
+            "PROTOCOL_ERROR",
+          );
+        const id = response[offset++],
+          length = response[offset++];
         if (offset + length > response.length || Object.hasOwn(objects, id))
-          throw new ModbusError("Invalid identification object", "PROTOCOL_ERROR");
-        objects[id] = response.subarray(offset, offset + length).toString("utf8");
+          throw new ModbusError(
+            "Invalid identification object",
+            "PROTOCOL_ERROR",
+          );
+        objects[id] = response
+          .subarray(offset, offset + length)
+          .toString("utf8");
         offset += length;
       }
       if (offset !== response.length)
-        throw new ModbusError("Invalid identification response length", "PROTOCOL_ERROR");
+        throw new ModbusError(
+          "Invalid identification response length",
+          "PROTOCOL_ERROR",
+        );
       if (response[4] === 0) {
-        if (![0, 1, 2].every(id => objects[id]?.trim()))
-          throw new ModbusError("Missing basic device identification", "PROTOCOL_ERROR");
-        return { vendor: objects[0], productCode: objects[1], revision: objects[2] };
+        if (![0, 1, 2].every((id) => objects[id]?.trim()))
+          throw new ModbusError(
+            "Missing basic device identification",
+            "PROTOCOL_ERROR",
+          );
+        return {
+          vendor: objects[0],
+          productCode: objects[1],
+          revision: objects[2],
+        };
       }
       if (response[5] <= next)
-        throw new ModbusError("Invalid identification pagination", "PROTOCOL_ERROR");
+        throw new ModbusError(
+          "Invalid identification pagination",
+          "PROTOCOL_ERROR",
+        );
       next = response[5];
     }
     throw new ModbusError("Too many identification pages", "PROTOCOL_ERROR");

@@ -2,7 +2,14 @@ import { useState } from "react";
 import Panel from "../components/Panel";
 import { translations, type Language } from "../../translate";
 import type { DeviceController } from "../dashboard/useDevice";
-import { connectionToDraft, defaultConnection, isConnectionDraft, readStored, storageKeys, writeStored } from "../persistence";
+import {
+  connectionToDraft,
+  defaultConnection,
+  isConnectionDraft,
+  readStored,
+  storageKeys,
+  writeStored,
+} from "../persistence";
 import type { ConnectionDraft } from "../persistence";
 
 type ModbusProps = {
@@ -11,10 +18,16 @@ type ModbusProps = {
   device: DeviceController;
 };
 export default function Modbus({ notify, language, device }: ModbusProps) {
-  const [draft, setDraft] = useState(()=>readStored(storageKeys.connectionDraft,isConnectionDraft));
-  const connection = draft ?? connectionToDraft(device.backend?.connection ?? device.savedConnection ?? defaultConnection);
-  function setConnection(next:ConnectionDraft) {
-    writeStored(storageKeys.connectionDraft,next);
+  const [draft, setDraft] = useState(() =>
+    readStored(storageKeys.connectionDraft, isConnectionDraft),
+  );
+  const connection =
+    draft ??
+    connectionToDraft(
+      device.backend?.connection ?? device.savedConnection ?? defaultConnection,
+    );
+  function setConnection(next: ConnectionDraft) {
+    writeStored(storageKeys.connectionDraft, next);
     setDraft(next);
   }
   const [error, setError] = useState("");

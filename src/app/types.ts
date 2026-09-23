@@ -1,5 +1,12 @@
 export type Mode = "auto" | "user";
-export type Phase = "NORMAL" | "WAIT" | "HOLD" | "SHUTOFF" | "STANDBY" | "RISE" | "UNKNOWN";
+export type Phase =
+  | "NORMAL"
+  | "WAIT"
+  | "HOLD"
+  | "SHUTOFF"
+  | "STANDBY"
+  | "RISE"
+  | "UNKNOWN";
 export type Parameters = {
   threshold: number;
   delay: number;

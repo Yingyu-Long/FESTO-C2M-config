@@ -16,6 +16,8 @@ export type DeviceStatus = {
         valveOpen: boolean;
         stateCode: number;
         timerState: number;
+        timerStartedAt: number | null;
+        timerStartEstimated: boolean;
         consumptionRunning: boolean;
         consumptionBits: number;
       })

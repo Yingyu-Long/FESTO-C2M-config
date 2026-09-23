@@ -23,14 +23,20 @@ export default function App() {
   const [language, setLanguage] = useState<Language>(() => {
     try {
       return localStorage.getItem(LANGUAGE_STORAGE_KEY) === "zh" ? "zh" : "en";
-    } catch { return "en"; }
+    } catch {
+      return "en";
+    }
   });
   const [toast, setToast] = useState("");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
   useEffect(() => {
-    try { localStorage.setItem(LANGUAGE_STORAGE_KEY, language); } catch { /* Browser storage can be disabled. */ }
+    try {
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+    } catch {
+      /* Browser storage can be disabled. */
+    }
   }, [language]);
   useEffect(() => () => clearTimeout(toastTimer.current), []);
   function notify(message: string) {
@@ -98,10 +104,16 @@ export default function App() {
           </div>
         </div>
 
-        {(!device.dataReady || device.apiError || device.backend?.warnings.length) && (
+        {(!device.dataReady ||
+          device.apiError ||
+          device.backend?.warnings.length) && (
           <div className="device-notice" role="status">
             {device.apiError ||
-              connectionNotice(device.backend, device.dataReady, language === "zh")}
+              connectionNotice(
+                device.backend,
+                device.dataReady,
+                language === "zh",
+              )}
           </div>
         )}
         <Routes>
@@ -122,8 +134,6 @@ export default function App() {
             element={
               <Config
                 key={device.settingsScope}
-                params={params}
-                onApply={device.applyParameters}
                 device={device}
                 notify={notify}
                 language={language}

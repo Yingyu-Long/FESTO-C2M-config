@@ -1,4 +1,4 @@
-import type { Parameters } from "./types";
+import { defaults, type Parameters } from "./types";
 import type { Connection } from "./api";
 
 export type ConnectionDraft = Record<keyof Connection, string>;
@@ -14,15 +14,7 @@ export const defaultConnection: Connection = {
   unit: 1,
   poll: 1000,
 };
-const parameterKeys: (keyof Parameters)[] = [
-  "threshold",
-  "delay",
-  "normal",
-  "standby",
-  "userPressure",
-  "price",
-  "leakLimit",
-];
+const parameterKeys = Object.keys(defaults) as (keyof Parameters)[];
 const connectionKeys: (keyof Connection)[] = ["host", "port", "unit", "poll"];
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -105,9 +97,7 @@ export function parametersToDraft(value: Parameters): ParameterDraft {
     parameterKeys.map((key) => [key, String(value[key])]),
   ) as ParameterDraft;
 }
-export function parameterScope(
-  connection: Connection | null,
-) {
+export function parameterScope(connection: Connection | null) {
   return connection
     ? `device:${JSON.stringify([connection.host.toLowerCase(), connection.port, connection.unit])}`
     : "device:unconfigured";

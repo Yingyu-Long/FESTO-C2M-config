@@ -7,7 +7,7 @@ export const fields: {
   unit: string;
   min: number;
   max: number;
-  step: number;
+  step: number | "any";
 }[] = [
   {
     key: "threshold",
@@ -16,7 +16,7 @@ export const fields: {
     unit: "l/min",
     min: 0,
     max: 32767,
-    step: 1,
+    step: "any",
   },
   {
     key: "delay",
@@ -34,7 +34,7 @@ export const fields: {
     unit: "bar",
     min: 2.5,
     max: 10,
-    step: 0.1,
+    step: "any",
   },
   {
     key: "standby",
@@ -43,7 +43,7 @@ export const fields: {
     unit: "bar",
     min: 2.5,
     max: 10,
-    step: 0.1,
+    step: "any",
   },
   {
     key: "userPressure",
@@ -52,7 +52,7 @@ export const fields: {
     unit: "bar",
     min: 2.5,
     max: 10,
-    step: 0.1,
+    step: "any",
   },
   {
     key: "price",
@@ -61,7 +61,7 @@ export const fields: {
     unit: "¥/m³",
     min: 0,
     max: 100,
-    step: 0.01,
+    step: "any",
   },
   {
     key: "leakLimit",
@@ -70,6 +70,6 @@ export const fields: {
     unit: "bar/s",
     min: 0.01,
     max: 10,
-    step: 0.01,
+    step: "any",
   },
 ];

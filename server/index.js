@@ -167,9 +167,11 @@ if (
     ),
   );
   server.on("error", (error) => {
-    console.error(error.code === "EADDRINUSE"
-      ? `Port ${port} is already in use. Stop the existing backend with Ctrl+C. npm run dev already starts the backend; use npm run dev:ui with npm run server:dev only when running them separately.`
-      : error.message);
+    console.error(
+      error.code === "EADDRINUSE"
+        ? `Port ${port} is already in use. Stop the existing backend with Ctrl+C. npm run dev already starts the backend; use npm run dev:ui with npm run server:dev only when running them separately.`
+        : error.message,
+    );
     process.exitCode = 1;
   });
   const shutdown = () => {

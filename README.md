@@ -33,9 +33,11 @@ The example maps module 0 (C2M) and module 1 (FB36):
 | `diagnosticInput` | 45403 |
 | `diagnosticOutput` | 40004 |
 
-These are direct PDU addresses; do not subtract 40001 or 1. Confirm the layout against the device's built-in **Modbus/TCP** page and match the configured units. Set `mappingConfirmed: true` to enable reads and `writesEnabled: true` to enable controls. The existing local configuration already contains the confirmed mapping. Restart the backend after editing configuration.
+These are direct PDU addresses; do not subtract 40001 or 1. Confirm the layout against the device's built-in **Modbus/TCP** page and match the configured units. Set `mappingConfirmed: true` to enable reads and `writesEnabled: true` to enable controls. Restart the backend after editing configuration.
 
 Enter the device IP, port (normally 502) and Unit ID on the **Device connection** page. Read device parameters before applying changes, and use manual mode when editing them. Connecting does not automatically operate the valve or change parameters.
+
+With diagnostic and output feedback mappings configured, connecting also reads the device parameters for the dashboard countdown. The automatic control delay is in **minutes**; the dashboard shows remaining time as **minutes:seconds** and updates between device polls. The device exposes timer states, not remaining seconds. When connecting during an active timer or after a polling gap, the countdown is labelled as an upper bound from the first observed sample. Use **Restore supply / reset timer** to synchronize a new countdown (the device must accept Am.0.2 as its reset source). Device feedback determines completion and standby; reaching 0:00 in the display does not operate the valve.
 
 ## Deployment
 

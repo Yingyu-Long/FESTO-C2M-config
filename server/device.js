@@ -9,7 +9,20 @@ export class DeviceError extends Error {
     this.status = status;
   }
 }
-const PULSE_MASK = (1 << 2) | (1 << 13);
+// MSE6-C2M Am.0 control word. Preserve unrelated bits on every update.
+const CONTROL = {
+  shutoff: 1 << 0,
+  autoMode: 1 << 1,
+  resetTimer: 1 << 2,
+  userPressureSelect: 3 << 3,
+  autoEnable: 1 << 5,
+  consumptionRun: 1 << 12,
+  resetConsumption: 1 << 13,
+};
+const PULSE_MASK = CONTROL.resetTimer | CONTROL.resetConsumption;
+const CONSUMPTION_32_SELECTION = 10000;
+// Module parameter byte offsets; both reads and writes use this mapping.
+const PARAMETER_OFFSETS = { delay: 17, threshold: 19, normal: 21, standby: 23 };
 const phaseByCode = {
   0: "RISE",
   1: "NORMAL",
@@ -28,6 +41,15 @@ export const pressureScale = (unit) =>
   ({ mbar: 0.001, kPa: 0.01, "psi/10": 0.006894757293 })[unit];
 export const volumeScale = (unit) =>
   ({ l: 0.001, m3: 1, scf: 0.028316846592 })[unit];
+const flowScale = (unit) => (unit === "l/min" ? 1 : 2.8316846592);
+const parameterScale = (key, config) =>
+  ["normal", "standby", "userPressure"].includes(key)
+    ? pressureScale(config.pressureUnit)
+    : key === "threshold"
+      ? flowScale(config.flowUnit)
+      : 1;
+const isRecoverableError = (error) =>
+  error instanceof DeviceError && error.status < 500;
 const swap = (word) => ((word & 255) << 8) | (word >>> 8);
 
 export class DeviceService {
@@ -57,26 +79,19 @@ export class DeviceService {
       this.state.telemetry &&
       Date.now() - this.state.telemetry.timestamp <
         Math.max(3000, (this.state.connection?.poll ?? 1000) * 3);
+    const canWrite = !!(
+      fresh &&
+      this.config.mappingConfirmed &&
+      phaseByCode[this.state.telemetry.stateCode] &&
+      this.config.writesEnabled &&
+      this.state.controls &&
+      !this.state.controls.resetPending
+    );
     return {
       ...this.state,
       fresh: !!fresh,
-      canWrite: !!(
-        fresh &&
-        this.config.mappingConfirmed &&
-        !!phaseByCode[this.state.telemetry.stateCode] &&
-        this.config.writesEnabled &&
-        this.state.controls &&
-        !this.state.controls.resetPending
-      ),
-      canConfigure: !!(
-        fresh &&
-        this.config.mappingConfirmed &&
-        !!phaseByCode[this.state.telemetry.stateCode] &&
-        this.config.writesEnabled &&
-        this.config.diagnosticInput !== null &&
-        this.state.controls &&
-        !this.state.controls.resetPending
-      ),
+      canWrite,
+      canConfigure: canWrite && this.config.diagnosticInput !== null,
       mappingReady: this.config.mappingConfirmed,
       readingEnabled: this.readingEnabled(),
       localSettings: { price: this.price, leakLimit: this.leakLimit },
@@ -155,8 +170,14 @@ export class DeviceService {
             "DEVICE_MISMATCH", 409,
           );
         this.state.status = "connected";
-        if (this.readingEnabled()) await this.poll();
-        else this.state.warnings = ["MAPPING_REQUIRED"];
+        if (this.readingEnabled()) {
+          await this.poll();
+          // The dashboard countdown needs the actual delay, including on reconnect.
+          if (this.config.diagnosticInput !== null && this.config.outputEchoBase !== null) {
+            await this.readParameters();
+            await this.poll();
+          }
+        } else this.state.warnings = ["MAPPING_REQUIRED"];
         this.schedule();
         return this.snapshot();
       } catch (error) {
@@ -197,12 +218,24 @@ export class DeviceService {
       );
     const timestamp = Date.now();
     const previous = this.state.telemetry;
+    const timerState = (statusWord >>> 4) & 3;
+    // The module exposes RES/RUN/UP, not elapsed seconds. When joining RUN,
+    // count from the first observation and label the result as an upper bound.
+    const continuous = previous && timestamp - previous.timestamp <
+      Math.max(3000, (this.state.connection?.poll ?? 1000) * 3);
+    const continuingTimer = timerState === 1 && continuous && previous.timerState === 1;
+    const timerStartedAt = timerState === 1
+      ? continuingTimer ? previous.timerStartedAt ?? timestamp : timestamp
+      : null;
+    const timerStartEstimated = timerState === 1 && (continuingTimer
+      ? previous.timerStartEstimated ?? true
+      : !continuous || previous.timerState !== 0);
     const pressure = words[2] * pressureScale(this.config.pressureUnit);
     const delta = previous
       ? (pressure - previous.pressure) /
         ((timestamp - previous.timestamp) / 1000 || 1)
       : null;
-    const is32 = words[4] === 10000;
+    const is32 = words[4] === CONSUMPTION_32_SELECTION;
     const rawVolume = is32 ? words[6] * 65536 + words[5] : words[1];
     const warnings = [];
     if (!is32 && rawVolume === 65535) warnings.push("CONSUMPTION_SATURATED");
@@ -211,13 +244,15 @@ export class DeviceService {
     if (!phaseByCode[stateCode]) warnings.push("UNKNOWN_MODULE_STATE");
     this.state.telemetry = {
       timestamp,
-      flow: words[0] * (this.config.flowUnit === "l/min" ? 1 : 2.8316846592),
+      flow: words[0] * flowScale(this.config.flowUnit),
       pressure,
       consumption: rawVolume * volumeScale(this.config.consumptionUnit),
       delta,
       phase: phaseByCode[stateCode] || "UNKNOWN",
       stateCode,
-      timerState: (statusWord >>> 4) & 3,
+      timerState,
+      timerStartedAt,
+      timerStartEstimated,
       valveOpen: !(statusWord & 1),
       consumptionRunning: !!(statusWord & 0x1000),
       consumptionBits: is32 ? 32 : 16,
@@ -226,9 +261,9 @@ export class DeviceService {
     // Commands are reflected by the output echo, valve state by Em.3.0.
     this.state.controls = outputs
       ? {
-          mode: outputs[0] & 2 ? "auto" : "user",
-          enabled: !!(outputs[0] & 32),
-          manualOpen: !(outputs[0] & 1),
+          mode: outputs[0] & CONTROL.autoMode ? "auto" : "user",
+          enabled: !!(outputs[0] & CONTROL.autoEnable),
+          manualOpen: !(outputs[0] & CONTROL.shutoff),
           resetPending: !!(outputs[0] & PULSE_MASK),
           userPressure: outputs[2] * pressureScale(this.config.pressureUnit),
         }
@@ -307,29 +342,36 @@ export class DeviceService {
       this.assertWrite(action === "release-reset");
       try {
         if (action === "mode")
-          await this.maskedControl(2, value === "auto" ? 2 : 0);
+          await this.maskedControl(
+            CONTROL.autoMode, value === "auto" ? CONTROL.autoMode : 0,
+          );
         if (action === "valve") {
           const [word] = await this.readOutputs();
-          if (word & 2)
+          if (word & CONTROL.autoMode)
             throw new DeviceError(
               "Manual valve control requires user mode",
               "AUTO_MODE",
               409,
             );
-          await this.maskedControl(1, value ? 0 : 1);
+          await this.maskedControl(CONTROL.shutoff, value ? 0 : CONTROL.shutoff);
         }
-        if (action === "enabled") await this.maskedControl(32, value ? 32 : 0);
+        if (action === "enabled")
+          await this.maskedControl(
+            CONTROL.autoEnable, value ? CONTROL.autoEnable : 0,
+          );
         if (action === "consumption-run")
-          await this.maskedControl(4096, value ? 4096 : 0);
+          await this.maskedControl(
+            CONTROL.consumptionRun, value ? CONTROL.consumptionRun : 0,
+          );
         if (action === "release-reset") await this.maskedControl(PULSE_MASK, 0);
         if (action === "consumption-32") {
-          await this.writeOutputs(1, [10000]);
+          await this.writeOutputs(1, [CONSUMPTION_32_SELECTION]);
           const end = Date.now() + this.config.timeout;
           do {
             const data = this.decodeWords(
               await this.client.read(this.config.inputBase + 4, 1),
             );
-            if (data[0] === 10000) break;
+            if (data[0] === CONSUMPTION_32_SELECTION) break;
             if (Date.now() >= end)
               throw new DeviceError(
                 "Optional input selection not confirmed",
@@ -340,11 +382,14 @@ export class DeviceService {
           } while (Date.now() <= end);
         }
         if (action === "reset-timer" || action === "reset-consumption") {
-          const bit = action === "reset-timer" ? 4 : 8192;
+          const bit = action === "reset-timer"
+            ? CONTROL.resetTimer : CONTROL.resetConsumption;
           const [word] = await this.readOutputs();
           try {
             await this.writeOutputs(0, [word | bit]);
             await delay(this.config.pulseMs);
+            // Observe RES while the pulse is held so the next RUN gets a new start.
+            if (action === "reset-timer") await this.poll();
           } finally {
             await this.writeOutputs(0, [word & ~bit]);
           }
@@ -352,8 +397,7 @@ export class DeviceService {
         await this.poll();
         return this.snapshot();
       } catch (error) {
-        if (!(error instanceof DeviceError && error.status < 500))
-          this.fault(error);
+        if (!isRecoverableError(error)) this.fault(error);
         throw error;
       }
     });
@@ -429,19 +473,9 @@ export class DeviceService {
   async readParameters() {
     await this.checkUnits();
     const result = {};
-    for (const [key, offset] of [
-      ["delay", 17],
-      ["threshold", 19],
-      ["normal", 21],
-      ["standby", 23],
-    ]) {
+    for (const [key, offset] of Object.entries(PARAMETER_OFFSETS)) {
       const raw = await this.readWord(offset);
-      result[key] =
-        key === "normal" || key === "standby"
-          ? raw * pressureScale(this.config.pressureUnit)
-          : key === "threshold" && this.config.flowUnit !== "l/min"
-            ? raw * 2.8316846592
-            : raw;
+      result[key] = raw * parameterScale(key, this.config);
     }
     const outputs = await this.readOutputs();
     result.userPressure = outputs[2] * pressureScale(this.config.pressureUnit);
@@ -461,10 +495,7 @@ export class DeviceService {
         return this.snapshot();
       } catch (error) {
         this.state.parameters = null;
-        if (
-          error.code === "UNIT_MISMATCH" ||
-          !(error instanceof DeviceError && error.status < 500)
-        )
+        if (error.code === "UNIT_MISMATCH" || !isRecoverableError(error))
           this.fault(error);
         throw error;
       }
@@ -495,23 +526,15 @@ export class DeviceService {
       try {
         // Apply a parameter set only in manual mode; the entire set is not atomic.
         const outputs = await this.readOutputs();
-        if (outputs[0] & 2)
+        if (outputs[0] & CONTROL.autoMode)
           throw new DeviceError(
             "Switch to manual mode before applying device parameters",
             "AUTO_MODE",
             409,
           );
         const old = await this.readParameters();
-        const ps = pressureScale(this.config.pressureUnit);
         const toRaw = (key, value) =>
-          Math.round(
-            value /
-              (["normal", "standby"].includes(key)
-                ? ps
-                : key === "threshold" && this.config.flowUnit !== "l/min"
-                  ? 2.8316846592
-                  : 1),
-          );
+          Math.round(value / parameterScale(key, this.config));
         if (toRaw("normal", body.normal) <= toRaw("standby", body.standby))
           throw new DeviceError("Pressure values round to an invalid order");
         const pressureKeys =
@@ -519,9 +542,7 @@ export class DeviceService {
             ? ["standby", "normal"]
             : ["normal", "standby"];
         for (const key of ["threshold", "delay", ...pressureKeys]) {
-          const offset = { threshold: 19, delay: 17, normal: 21, standby: 23 }[
-            key
-          ];
+          const offset = PARAMETER_OFFSETS[key];
           const raw = toRaw(key, body[key]);
           if (raw !== toRaw(key, old[key])) {
             await this.systemByte(offset, raw, true);
@@ -533,9 +554,9 @@ export class DeviceService {
               );
           }
         }
-        const userRaw = Math.round(body.userPressure / ps);
+        const userRaw = toRaw("userPressure", body.userPressure);
         await this.writeOutputs(2, [userRaw]);
-        await this.maskedControl(0x18, 0x18);
+        await this.maskedControl(CONTROL.userPressureSelect, CONTROL.userPressureSelect);
         this.price = body.price;
         this.leakLimit = body.leakLimit;
         await this.readParameters();
@@ -543,10 +564,7 @@ export class DeviceService {
         return this.snapshot();
       } catch (error) {
         this.state.parameters = null;
-        if (
-          error.code === "UNIT_MISMATCH" ||
-          !(error instanceof DeviceError && error.status < 500)
-        ) {
+        if (error.code === "UNIT_MISMATCH" || !isRecoverableError(error)) {
           error.message +=
             "; some parameters may already have changed. Read back before retrying.";
           this.fault(error);
