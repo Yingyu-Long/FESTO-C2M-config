@@ -11,6 +11,7 @@ import { useDevice } from "./app/dashboard/useDevice";
 import { connectionLabel, connectionNotice } from "./app/connectionStatus";
 import Config from "./app/config/Config";
 import Modbus from "./app/Modbus/Modbus";
+import MqttOutput from "./app/mqtt/MqttOutput";
 import Icon from "./app/components/Icon";
 import logo from "./assets/festo-logo.png";
 import { translations, type Language } from "./translate";
@@ -66,6 +67,7 @@ export default function App() {
             ["/overview", copy.nav.overview],
             ["/parameters", copy.nav.parameters],
             ["/connection", copy.nav.connection],
+            ["/mqtt", language === "zh" ? "MQTT 输出" : "MQTT Output"],
           ].map(([path, label]) => (
             <NavLink
               key={path}
@@ -146,6 +148,9 @@ export default function App() {
               <Modbus notify={notify} language={language} device={device} />
             }
           />
+          <Route path="/mqtt" element={
+            <MqttOutput language={language} device={device} notify={notify} />
+          } />
           <Route path="*" element={<Navigate to="/overview" replace />} />
         </Routes>
         <footer>

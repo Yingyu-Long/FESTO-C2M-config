@@ -27,6 +27,7 @@ export type DeviceStatus = {
     enabled: boolean;
     manualOpen: boolean;
     resetPending: boolean;
+    standbyHeld: boolean;
     userPressure: number;
   } | null;
   parameters: Parameters | null;

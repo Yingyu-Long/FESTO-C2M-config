@@ -168,35 +168,15 @@ export default function Modbus({ notify, language, device }: ModbusProps) {
           {warnings[code] || code}
         </p>
       ))}
-      {connected && (
+      {connected && device.backend?.controls?.resetPending && (
         <div className="source-choice">
-          {!device.backend?.telemetry?.consumptionRunning && (
-            <button
-              className="button"
-              disabled={!device.canControl}
-              onClick={() => run(device.startConsumption)}
-            >
-              {zh ? "启动耗气量累计" : "Start consumption measurement"}
-            </button>
-          )}
-          {device.backend?.telemetry?.consumptionBits === 16 && (
-            <button
-              className="button"
-              disabled={!device.canControl}
-              onClick={() => run(device.select32Bit)}
-            >
-              {zh ? "启用32位耗气量" : "Use 32-bit consumption"}
-            </button>
-          )}
-          {device.backend?.controls?.resetPending && (
-            <button
-              className="button"
-              disabled={device.busy || !device.backend.fresh}
-              onClick={() => run(device.releaseReset)}
-            >
-              {zh ? "释放复位信号" : "Release reset signal"}
-            </button>
-          )}
+          <button
+            className="button"
+            disabled={device.busy || !device.backend.fresh}
+            onClick={() => run(device.releaseReset)}
+          >
+            {zh ? "释放复位信号" : "Release reset signal"}
+          </button>
         </div>
       )}
     </div>

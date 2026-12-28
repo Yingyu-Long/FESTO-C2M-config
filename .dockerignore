@@ -1,0 +1,8 @@
+.git
+node_modules
+dist
+deploy
+output
+*.log
+.DS_Store
+server/fb36.config.local.json

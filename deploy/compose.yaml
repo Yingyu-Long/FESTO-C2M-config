@@ -1,0 +1,49 @@
+services:
+  festo-c2m:
+    image: festo-c2m-config:latest
+    platform: linux/amd64
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: "3001"
+      UI_ORIGIN: "${UI_ORIGIN:-http://127.0.0.1:3001}"
+      FB36_CONFIG: /app/config/fb36.config.json
+    configs:
+      - source: fb36
+        target: /app/config/fb36.config.json
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+configs:
+  fb36:
+    content: |
+      {
+        "mappingConfirmed": true,
+        "writesEnabled": true,
+        "inputBase": 45392,
+        "outputBase": 40001,
+        "outputEchoBase": 45399,
+        "diagnosticInput": 45403,
+        "diagnosticOutput": 40004,
+        "moduleNumber": 0,
+        "swapProcessBytes": false,
+        "pressureUnit": "mbar",
+        "flowUnit": "l/min",
+        "consumptionUnit": "l",
+        "timeout": 2000,
+        "pulseMs": 150
+      }

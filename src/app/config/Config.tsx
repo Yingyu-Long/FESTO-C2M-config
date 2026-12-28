@@ -17,17 +17,90 @@ import type { ParameterDraft } from "../persistence";
 
 const configFields = fields.filter((field) => field.key !== "userPressure");
 
+function ConsumptionSwitch({
+  device,
+  notify,
+  language,
+  mode,
+}: {
+  device: DeviceController;
+  notify: (message: string) => void;
+  language: Language;
+  mode: "measurement" | "bits";
+}) {
+  const zh = language === "zh";
+  const telemetry = device.backend?.telemetry;
+  const connected = device.backend?.status === "connected";
+  const consumptionRunning = telemetry?.consumptionRunning ?? false;
+  const is32Bit = (telemetry?.consumptionBits ?? 16) === 32;
+
+  async function run(operation: () => Promise<unknown>) {
+    try {
+      await operation();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  const isMeasurement = mode === "measurement";
+  const enabled = isMeasurement ? consumptionRunning : is32Bit;
+  const label = isMeasurement
+    ? zh
+      ? "耗气量累计"
+      : "Consumption measurement"
+    : zh
+      ? "32位耗气量"
+      : "32-bit consumption";
+  const description = isMeasurement
+    ? consumptionRunning
+      ? zh
+        ? "正在累计"
+        : "Running"
+      : zh
+        ? "已停止"
+        : "Stopped"
+    : is32Bit
+      ? zh
+        ? "已启用，精度更高"
+        : "Enabled, higher precision"
+      : zh
+        ? "当前16位，范围有限"
+        : "Currently 16-bit, limited range";
+
+  return (
+    <div className="consumption-switch-row">
+      <div className="switch-label">
+        <strong>{label}</strong>
+        <small>{description}</small>
+      </div>
+      <button
+        type="button"
+        className={`switch ${enabled ? "on" : ""}`}
+        role="switch"
+        aria-label={label}
+        aria-checked={enabled}
+        disabled={
+          !device.canControl || !connected || (!isMeasurement && is32Bit)
+        }
+        onClick={() => {
+          if (isMeasurement && !consumptionRunning)
+            void run(device.startConsumption);
+          if (!isMeasurement && !is32Bit) void run(device.select32Bit);
+        }}
+      >
+        <span />
+      </button>
+    </div>
+  );
+}
+
 type ConfigProps = {
   device: DeviceController;
   notify: (message: string) => void;
   language: Language;
 };
 
-export default function Config({
-  notify,
-  language,
-  device,
-}: ConfigProps) {
+export default function Config({ notify, language, device }: ConfigProps) {
   const { params, applyParameters } = device;
   const draftKey = parameterDraftKey(device.settingsScope);
   const [savedDraft, setSavedDraft] = useState(() =>
@@ -87,91 +160,113 @@ export default function Config({
     (f) => Number(draft[f.key]) !== params[f.key] || draft[f.key] === "",
   );
   return (
-    <Panel
-      title={copy.title}
-      extra={
-        <button
-          className="text-button"
-          disabled={device.busy || !device.backend?.canConfigure}
-          onClick={async () => {
-            try {
-              const result = await device.refreshParameters();
-              if (result.parameters) clearDraft();
-              setError("");
-            } catch (error) {
-              setError(error instanceof Error ? error.message : String(error));
-            }
-          }}
-        >
-          {language === "zh" ? "读取设备参数" : "Read from device"}
-        </button>
-      }
-    >
-      <p className="device-notice">
-        {language === "zh"
-          ? "先读取设备参数，切换手动模式后再应用修改。"
-          : "Read device parameters first. Switch to manual mode before applying changes."}
-      </p>
-      <form onSubmit={saveParameters}>
-        <div className="form-grid">
-          {configFields.map((f) => (
-            <label className="field" key={f.key}>
-              <span>{language === "en" ? f.titleEn : f.title}</span>
-              <div className="input-unit">
-                <input
-                  type="number"
-                  disabled={device.busy}
-                  required
-                  min={f.min}
-                  max={f.max}
-                  step={f.step}
-                  value={draft[f.key]}
-                  onChange={(e) =>
-                    setDraft({ ...draft, [f.key]: e.target.value })
-                  }
-                />
-                <span>{f.unit}</span>
-              </div>
-              <small>
-                {copy.range} {f.min} – {f.max} {f.unit}
-              </small>
-            </label>
-          ))}
-        </div>
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="form-actions">
-          <span>{dirty ? copy.unsaved : ""}</span>
+    <>
+      <Panel
+        title={copy.title}
+        extra={
           <button
-            type="button"
-            className="button"
-            disabled={device.busy}
-            onClick={() => {
-              clearDraft();
-              setError("");
+            className="text-button"
+            disabled={device.busy || !device.backend?.canConfigure}
+            onClick={async () => {
+              try {
+                const result = await device.refreshParameters();
+                if (result.parameters) clearDraft();
+                setError("");
+              } catch (error) {
+                setError(
+                  error instanceof Error ? error.message : String(error),
+                );
+              }
             }}
           >
-            {copy.undo}
+            {language === "zh" ? "读取设备参数" : "Read from device"}
           </button>
-          <button
-            className="button primary"
-            type="submit"
-            disabled={
-              !dirty ||
-              device.busy ||
-              !device.backend?.canConfigure ||
-              !device.backend.parameters ||
-              device.mode === "auto"
-            }
-          >
-            <Icon name="check" size={17} />
-            {copy.apply}
-          </button>
-        </div>
-      </form>
-    </Panel>
+        }
+      >
+        <p className="device-notice">
+          {language === "zh"
+            ? "先读取设备参数，切换手动模式后再应用修改。"
+            : "Read device parameters first. Switch to manual mode before applying changes."}
+        </p>
+        <form onSubmit={saveParameters}>
+          <div className="form-grid">
+            {configFields.map((f) => (
+              <div className="config-field-group" key={f.key}>
+                <label className="field">
+                  <span>{language === "en" ? f.titleEn : f.title}</span>
+                  <div className="input-unit">
+                    <input
+                      type="number"
+                      disabled={device.busy}
+                      required
+                      min={f.min}
+                      max={f.max}
+                      step={f.step}
+                      value={draft[f.key]}
+                      onChange={(e) =>
+                        setDraft({ ...draft, [f.key]: e.target.value })
+                      }
+                    />
+                    <span>{f.unit}</span>
+                  </div>
+                  <small>
+                    {copy.range} {f.min} – {f.max} {f.unit}
+                  </small>
+                </label>
+                {f.key === "price" && (
+                  <ConsumptionSwitch
+                    device={device}
+                    notify={notify}
+                    language={language}
+                    mode="measurement"
+                  />
+                )}
+                {f.key === "leakLimit" && (
+                  <ConsumptionSwitch
+                    device={device}
+                    notify={notify}
+                    language={language}
+                    mode="bits"
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="form-actions">
+            <span>{dirty ? copy.unsaved : ""}</span>
+            <button
+              type="button"
+              className="button"
+              disabled={device.busy}
+              onClick={() => {
+                clearDraft();
+                setError("");
+              }}
+            >
+              {copy.undo}
+            </button>
+            <button
+              className="button primary"
+              type="submit"
+              disabled={
+                !dirty ||
+                device.busy ||
+                !device.backend?.canConfigure ||
+                !device.backend.parameters ||
+                device.mode === "auto"
+              }
+            >
+              <Icon name="check" size={17} />
+              {copy.apply}
+            </button>
+          </div>
+        </form>
+      </Panel>
+    </>
   );
 }

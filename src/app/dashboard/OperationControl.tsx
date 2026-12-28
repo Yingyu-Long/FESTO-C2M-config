@@ -24,8 +24,6 @@ export default function OperationControl({
 }: OperationControlProps) {
   const {
     mode,
-    enabled,
-    setEnabled,
     manualOpen,
     setManualOpen,
     valveOpen,
@@ -34,6 +32,7 @@ export default function OperationControl({
   } = device;
   const copy = translations[language].dashboard;
   const telemetry = device.backend?.telemetry;
+  const standbyHeld = device.backend?.controls?.standbyHeld ?? false;
   const timerState = telemetry?.timerState;
   const sampleTimestamp = telemetry?.timestamp;
   const [clock, setClock] = useState({ sampleTimestamp: 0, timestamp: 0 });
@@ -51,27 +50,27 @@ export default function OperationControl({
   const remainingDelay = telemetry && device.backend?.parameters
     ? remainingLowFlowSeconds(params.delay, telemetry.timerStartedAt, timestamp ?? telemetry.timestamp)
     : null;
+  const standbyStatus = !device.backend?.parameters
+    ? copy.timerParametersRequired
+    : !device.backend.canWrite
+      ? copy.timerStandbyUnavailable
+      : copy.timerSwitchingStandby;
 
   const statusLabel = !device.dataReady
     ? "—"
-    : timerState === 2
-      ? copy.timerComplete
-      : timerState === 1
-        ? remainingDelay === null
-          ? copy.timerParametersRequired
-          : remainingDelay > 0
-            ? `${telemetry?.timerStartEstimated ? copy.timerRemainingMaximum : copy.timerRemaining} ${Math.floor(remainingDelay / 60)}:${String(remainingDelay % 60).padStart(2, "0")}`
-            : `0:00 · ${copy.timerAwaitingDevice}`
-        : timerState === 0
-          ? copy.timerIdle
-          : "—";
-  const timerNotice = !device.dataReady
-    ? null
-    : phase === "SHUTOFF"
-      ? copy.standbyPressureWaiting
-      : phase === "HOLD" || (!enabled && ["NORMAL", "WAIT"].includes(phase))
-        ? copy.standbyEnableRequired
-        : null;
+    : standbyHeld
+      ? `0:00 · ${copy.timerStandbyHeld}`
+      : timerState === 2
+        ? `0:00 · ${standbyStatus}`
+        : timerState === 1
+          ? remainingDelay === null
+            ? copy.timerParametersRequired
+            : remainingDelay > 0
+              ? `${telemetry?.timerStartEstimated ? copy.timerRemainingMaximum : copy.timerRemaining} ${Math.floor(remainingDelay / 60)}:${String(remainingDelay % 60).padStart(2, "0")}`
+              : `0:00 · ${standbyStatus}`
+          : timerState === 0
+            ? copy.timerIdle
+            : "—";
 
   return (
     <Panel title={copy.operationControl}>
@@ -99,21 +98,6 @@ export default function OperationControl({
         </div>
         {mode === "auto" ? (
           <>
-            <div className="setting-row">
-              <div>
-                <strong>{copy.autoStandby}</strong>
-              </div>
-              <button
-                className={`switch ${enabled ? "on" : ""}`}
-                role="switch"
-                aria-checked={enabled}
-                aria-label={copy.autoStandby}
-                disabled={!device.canControl}
-                onClick={() => setEnabled(!enabled)}
-              >
-                <span />
-              </button>
-            </div>
             <div className="timer">
               <div className="label-row" role="timer" aria-live="off">
                 <span>{copy.lowFlowTimer}</span>
@@ -122,18 +106,20 @@ export default function OperationControl({
                 </strong>
               </div>
               <div className="timer-foot">
-                <span>{device.dataReady ? copy.phase[phase] : "—"}</span>
+                <span>{device.dataReady ? standbyHeld ? copy.standbyHeldPhase : copy.phase[phase] : "—"}</span>
                 <button
                   className="text-button"
                   disabled={!device.canControl}
                   onClick={resetTimer}
                 >
                   <Icon name="reset" size={14} />
-                  {copy.restoreAndRet}
+                  {copy.resetTimer}
                 </button>
               </div>
-              {timerNotice && <p className="timer-notice">{timerNotice}</p>}
-              {device.dataReady && timerState === 1 && telemetry?.timerStartEstimated && (
+              {device.dataReady && standbyHeld && (
+                <p className="timer-notice">{copy.standbyHeldNotice}</p>
+              )}
+              {device.dataReady && !standbyHeld && timerState === 1 && remainingDelay !== null && remainingDelay > 0 && telemetry?.timerStartEstimated && (
                 <p className="timer-notice">{copy.timerEstimateNotice}</p>
               )}
             </div>

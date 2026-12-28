@@ -4,6 +4,7 @@ import { readFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.js";
 import { DeviceService } from "./device.js";
+import { MqttOutputService } from "./mqtt.js";
 
 const projectRoot = fileURLToPath(new URL("../", import.meta.url));
 const mime = {
@@ -21,7 +22,7 @@ const send = (res, status, body) => {
   });
   res.end(JSON.stringify(body));
 };
-async function bodyJson(req) {
+async function bodyJson(req, limit = 16384) {
   if (!(req.headers["content-type"] || "").startsWith("application/json"))
     throw Object.assign(new Error("Expected application/json"), {
       status: 415,
@@ -30,7 +31,7 @@ async function bodyJson(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 16384)
+    if (size > limit)
       throw Object.assign(new Error("Request too large"), { status: 413 });
     text += chunk;
   }
@@ -45,9 +46,10 @@ export function createServer(
   {
     uiOrigin = process.env.UI_ORIGIN || "http://localhost:5173",
     dist = path.join(projectRoot, "dist"),
+    mqttOutput = new MqttOutputService(device),
   } = {},
 ) {
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     try {
       const pathname = new URL(req.url, "http://localhost").pathname;
@@ -56,6 +58,8 @@ export function createServer(
           return send(res, 200, device.snapshot());
         if (req.method === "GET" && pathname === "/api/health")
           return send(res, 200, { ok: true });
+        if (req.method === "GET" && pathname === "/api/mqtt/status")
+          return send(res, 200, mqttOutput.snapshot());
         if (req.method !== "POST")
           return send(res, 405, {
             error: {
@@ -76,13 +80,22 @@ export function createServer(
           return send(res, 403, {
             error: { code: "ORIGIN_REJECTED", message: "Origin not allowed" },
           });
-        const body = await bodyJson(req);
+        const body = await bodyJson(req, pathname.startsWith("/api/mqtt/") ? 131072 : 16384);
         if (!body || typeof body !== "object" || Array.isArray(body))
           return send(res, 400, {
             error: { code: "VALIDATION", message: "Expected JSON object" },
           });
         let result;
         switch (pathname) {
+          case "/api/mqtt/test":
+            result = await mqttOutput.testConnection(body);
+            break;
+          case "/api/mqtt/connect":
+            result = mqttOutput.start(body);
+            break;
+          case "/api/mqtt/disconnect":
+            result = mqttOutput.stop();
+            break;
           case "/api/connect":
             result = await device.connect(body);
             break;
@@ -152,6 +165,8 @@ export function createServer(
       else res.end();
     }
   });
+  server.on("close", () => mqttOutput.stop());
+  return server;
 }
 if (
   process.argv[1] &&
@@ -161,9 +176,10 @@ if (
   const device = new DeviceService(config);
   const server = createServer(device);
   const port = Number(process.env.API_PORT || 3001);
-  server.listen(port, "127.0.0.1", () =>
+  const host = process.env.API_HOST || "127.0.0.1";
+  server.listen(port, host, () =>
     console.log(
-      `FB36 backend: http://127.0.0.1:${port} | input reads ${config.mappingConfirmed ? "configured" : "not configured"} | writes ${config.writesEnabled ? "enabled" : "disabled"}`,
+      `FB36 backend: http://${host}:${port} | input reads ${config.mappingConfirmed ? "configured" : "not configured"} | writes ${config.writesEnabled ? "enabled" : "disabled"}`,
     ),
   );
   server.on("error", (error) => {

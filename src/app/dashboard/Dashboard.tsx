@@ -37,6 +37,7 @@ export default function Dashboard({
   const [resetOpen, setResetOpen] = useState(false);
   const resetTrigger = useRef<HTMLButtonElement>(null);
   const valveOpen = device.valveOpen;
+  const standbyHeld = device.backend?.controls?.standbyHeld ?? false;
   const leakEligible =
     device.dataReady && device.deltaReady && !valveOpen && mode === "user";
   const leak = leakEligible && -current.delta > params.leakLimit;
@@ -64,7 +65,7 @@ export default function Dashboard({
             icon: "pressure",
             detail: !device.backend?.parameters
               ? "—"
-              : `${copy.targetPressure} ${mode === "user" ? params.userPressure : ["SHUTOFF", "STANDBY"].includes(current.phase) ? params.standby : params.normal} bar`,
+              : `${copy.targetPressure} ${mode === "user" ? params.userPressure : standbyHeld || ["SHUTOFF", "STANDBY"].includes(current.phase) ? params.standby : params.normal} bar`,
           },
           {
             label: copy.totalConsumption,

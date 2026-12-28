@@ -20,6 +20,11 @@ const CONTROL = {
   resetConsumption: 1 << 13,
 };
 const PULSE_MASK = CONTROL.resetTimer | CONTROL.resetConsumption;
+const PRESSURE_CONTROL_MASK = CONTROL.shutoff | CONTROL.autoMode |
+  CONTROL.userPressureSelect | CONTROL.autoEnable;
+// Application-owned standby latch: USER variable pressure, supply open.
+// AUTO enable has no effect in USER, so it can identify this held state.
+const STANDBY_CONTROL = CONTROL.userPressureSelect | CONTROL.autoEnable;
 const CONSUMPTION_32_SELECTION = 10000;
 // Module parameter byte offsets; both reads and writes use this mapping.
 const PARAMETER_OFFSETS = { delay: 17, threshold: 19, normal: 21, standby: 23 };
@@ -72,6 +77,7 @@ export class DeviceService {
     };
     this.price = 0.12;
     this.leakLimit = 0.1;
+    this.manualPressureRaw = null;
   }
   snapshot() {
     const fresh =
@@ -120,6 +126,15 @@ export class DeviceService {
     this.stopPolling();
     if (this.state.status !== "connected" || !this.readingEnabled())
       return;
+    const snapshot = this.snapshot();
+    const { telemetry, controls, parameters } = this.state;
+    const deadline = snapshot.canWrite && controls.mode === "auto" &&
+      !controls.standbyHeld && telemetry.timerState === 1 &&
+      telemetry.timerStartedAt != null && parameters
+      ? telemetry.timerStartedAt + parameters.delay * 60_000 : null;
+    // Wake at the displayed deadline even when the normal poll interval is long.
+    const nextPoll = deadline === null ? this.state.connection.poll
+      : Math.min(this.state.connection.poll, Math.max(1, deadline - Date.now()));
     this.timer = setTimeout(() => {
       this.exclusive(async () => {
         if (this.state.status !== "connected") return;
@@ -129,7 +144,7 @@ export class DeviceService {
           this.fault(error);
         }
       }).finally(() => this.schedule());
-    }, this.state.connection.poll);
+    }, nextPoll);
     this.timer.unref?.();
   }
   fault(error) {
@@ -147,6 +162,9 @@ export class DeviceService {
     return this.exclusive(async () => {
       this.stopPolling();
       this.client.close();
+      const old = this.state.connection;
+      if (!old || ["host", "port", "unit"].some((key) => old[key] !== connection[key]))
+        this.manualPressureRaw = null;
       this.state = {
         ...this.state,
         status: "connecting",
@@ -205,7 +223,12 @@ export class DeviceService {
       await this.client.read(this.config.outputEchoBase, 3),
     );
   }
-  async poll() {
+  isStandbyHeld(outputs, standby = this.state.parameters?.standby) {
+    return !!outputs && Number.isFinite(standby) &&
+      (outputs[0] & PRESSURE_CONTROL_MASK) === STANDBY_CONTROL &&
+      outputs[2] === Math.round(standby / pressureScale(this.config.pressureUnit));
+  }
+  async poll({ supervise = true } = {}) {
     const words = this.decodeWords(await this.client.read(this.config.inputBase, 7));
     const outputs = await this.readOutputs();
     const statusWord = words[3],
@@ -223,12 +246,12 @@ export class DeviceService {
     // count from the first observation and label the result as an upper bound.
     const continuous = previous && timestamp - previous.timestamp <
       Math.max(3000, (this.state.connection?.poll ?? 1000) * 3);
-    const continuingTimer = timerState === 1 && continuous && previous.timerState === 1;
+    const continuingTimer = timerState === 1 && previous?.timerState === 1;
     const timerStartedAt = timerState === 1
       ? continuingTimer ? previous.timerStartedAt ?? timestamp : timestamp
       : null;
     const timerStartEstimated = timerState === 1 && (continuingTimer
-      ? previous.timerStartEstimated ?? true
+      ? !continuous || (previous.timerStartEstimated ?? true)
       : !continuous || previous.timerState !== 0);
     const pressure = words[2] * pressureScale(this.config.pressureUnit);
     const delta = previous
@@ -259,18 +282,97 @@ export class DeviceService {
       tick: ++this.state.sequence,
     };
     // Commands are reflected by the output echo, valve state by Em.3.0.
+    const standbyHeld = this.isStandbyHeld(outputs);
     this.state.controls = outputs
       ? {
-          mode: outputs[0] & CONTROL.autoMode ? "auto" : "user",
+          mode: standbyHeld || outputs[0] & CONTROL.autoMode ? "auto" : "user",
+          standbyHeld,
           enabled: !!(outputs[0] & CONTROL.autoEnable),
           manualOpen: !(outputs[0] & CONTROL.shutoff),
           resetPending: !!(outputs[0] & PULSE_MASK),
-          userPressure: outputs[2] * pressureScale(this.config.pressureUnit),
+          userPressure: (standbyHeld ? this.manualPressureRaw ?? outputs[2] : outputs[2]) *
+            pressureScale(this.config.pressureUnit),
         }
       : null;
     if (this.state.controls?.resetPending) warnings.push("RESET_PENDING");
     this.state.warnings = warnings;
     this.state.lastError = null;
+    const parameters = this.state.parameters;
+    // Check the previous deadline too: a native reset at the very next sample
+    // must not undo a countdown that has already reached zero in the dashboard.
+    const expired = parameters && [timerStartedAt, previous?.timerStartedAt]
+      .some((start) => start != null && timestamp >= start + parameters.delay * 60_000);
+    if (supervise && this.snapshot().canWrite && parameters &&
+      outputs[0] & CONTROL.autoMode && (timerState === 2 || expired)) {
+      await this.holdStandbyPressure();
+      await this.poll({ supervise: false });
+    }
+  }
+  async holdStandbyPressure() {
+    this.assertWrite();
+    const standby = this.state.parameters?.standby;
+    if (!Number.isFinite(standby) || standby < 2.5 || standby > 10)
+      throw new DeviceError("Read valid standby pressure before starting the timer");
+    const outputs = await this.readOutputs();
+    if (!(outputs[0] & CONTROL.autoMode)) return;
+    this.manualPressureRaw = outputs[2];
+    // Am.0.3-4=3 selects Am.2; there is no direct normal/standby selector.
+    await this.writeOutputs(2, [Math.round(standby / pressureScale(this.config.pressureUnit))]);
+    await this.maskedControl(PRESSURE_CONTROL_MASK, STANDBY_CONTROL);
+  }
+  async restoreManualPressure() {
+    if (this.manualPressureRaw !== null)
+      await this.writeOutputs(2, [this.manualPressureRaw]);
+  }
+  async restartAutomaticTimer() {
+    const normal = this.state.parameters?.normal;
+    if (!Number.isFinite(normal) || normal < 2.5 || normal > 10)
+      throw new DeviceError("Read device parameters before restarting the timer");
+    const outputs = await this.readOutputs();
+    const wasHeld = this.isStandbyHeld(outputs);
+    if (!wasHeld) {
+      this.manualPressureRaw = outputs[2];
+      // USER must not briefly apply an unrelated manual setpoint during reset.
+      await this.writeOutputs(2, [Math.round(normal / pressureScale(this.config.pressureUnit))]);
+    }
+    // USER with AUTO enable cleared resets Q_low regardless of the configured
+    // Am.0.2/DI reset source. Wait for input feedback before re-entering AUTO.
+    try {
+      await this.maskedControl(PRESSURE_CONTROL_MASK, CONTROL.userPressureSelect);
+      await this.waitForState(
+        (telemetry) => [0, 4].includes(telemetry.stateCode) && telemetry.timerState === 0,
+        "Device did not confirm timer reset; automatic restart was not applied",
+      );
+      await this.maskedControl(
+        PRESSURE_CONTROL_MASK,
+        CONTROL.autoMode | CONTROL.userPressureSelect,
+      );
+      // Output echo can precede module processing. Restore the manual draft
+      // only after the module is using its normal AUTO pressure parameter.
+      // Keep automatic standby disabled during this confirmation, so even a
+      // zero-minute delay cannot hide the return to working pressure.
+      await this.waitForState(
+        (telemetry) => [8, 9, 10, 13].includes(telemetry.stateCode) && telemetry.valveOpen,
+        "Device did not confirm return to automatic working pressure",
+      );
+      await this.restoreManualPressure();
+      await this.maskedControl(CONTROL.autoEnable, CONTROL.autoEnable);
+    } catch (error) {
+      if (wasHeld && error.code === "TIMER_RESET_TIMEOUT") {
+        await this.maskedControl(PRESSURE_CONTROL_MASK, STANDBY_CONTROL);
+      }
+      throw error;
+    }
+  }
+  async waitForState(accept, message) {
+    const deadline = performance.now() + this.config.timeout;
+    do {
+      await this.poll({ supervise: false });
+      if (accept(this.state.telemetry)) return;
+      if (performance.now() >= deadline) break;
+      await delay(30);
+    } while (performance.now() < deadline);
+    throw new DeviceError(message, "TIMER_RESET_TIMEOUT", 502);
   }
   assertWrite(allowReset = false) {
     const s = this.snapshot();
@@ -323,7 +425,6 @@ export class DeviceService {
       const allowed = [
         "mode",
         "valve",
-        "enabled",
         "consumption-run",
         "reset-timer",
         "reset-consumption",
@@ -335,19 +436,30 @@ export class DeviceService {
       if (action === "mode" && !["auto", "user"].includes(value))
         throw new DeviceError("Invalid mode");
       if (
-        ["valve", "enabled", "consumption-run"].includes(action) &&
+        ["valve", "consumption-run"].includes(action) &&
         typeof value !== "boolean"
       )
         throw new DeviceError("Expected boolean value");
       this.assertWrite(action === "release-reset");
       try {
-        if (action === "mode")
-          await this.maskedControl(
-            CONTROL.autoMode, value === "auto" ? CONTROL.autoMode : 0,
-          );
+        if (action === "mode") {
+          // Selecting the already-active automatic mode must not release a hold.
+          if (value === "user") {
+            if (this.state.controls.standbyHeld) await this.restoreManualPressure();
+            await this.maskedControl(
+              CONTROL.autoMode | CONTROL.autoEnable | CONTROL.userPressureSelect,
+              CONTROL.userPressureSelect,
+            );
+          } else if (!this.state.controls.standbyHeld) {
+            await this.maskedControl(
+              CONTROL.autoMode | CONTROL.autoEnable,
+              CONTROL.autoMode | CONTROL.autoEnable,
+            );
+          }
+        }
         if (action === "valve") {
-          const [word] = await this.readOutputs();
-          if (word & CONTROL.autoMode)
+          const outputs = await this.readOutputs();
+          if (outputs[0] & CONTROL.autoMode || this.isStandbyHeld(outputs))
             throw new DeviceError(
               "Manual valve control requires user mode",
               "AUTO_MODE",
@@ -355,10 +467,6 @@ export class DeviceService {
             );
           await this.maskedControl(CONTROL.shutoff, value ? 0 : CONTROL.shutoff);
         }
-        if (action === "enabled")
-          await this.maskedControl(
-            CONTROL.autoEnable, value ? CONTROL.autoEnable : 0,
-          );
         if (action === "consumption-run")
           await this.maskedControl(
             CONTROL.consumptionRun, value ? CONTROL.consumptionRun : 0,
@@ -381,7 +489,9 @@ export class DeviceService {
             await delay(30);
           } while (Date.now() <= end);
         }
-        if (action === "reset-timer" || action === "reset-consumption") {
+        if (action === "reset-timer" && this.state.controls.mode === "auto") {
+          await this.restartAutomaticTimer();
+        } else if (action === "reset-timer" || action === "reset-consumption") {
           const bit = action === "reset-timer"
             ? CONTROL.resetTimer : CONTROL.resetConsumption;
           const [word] = await this.readOutputs();
@@ -389,12 +499,13 @@ export class DeviceService {
             await this.writeOutputs(0, [word | bit]);
             await delay(this.config.pulseMs);
             // Observe RES while the pulse is held so the next RUN gets a new start.
-            if (action === "reset-timer") await this.poll();
+            if (action === "reset-timer") await this.poll({ supervise: false });
           } finally {
             await this.writeOutputs(0, [word & ~bit]);
           }
         }
         await this.poll();
+        this.schedule();
         return this.snapshot();
       } catch (error) {
         if (!isRecoverableError(error)) this.fault(error);
@@ -478,7 +589,8 @@ export class DeviceService {
       result[key] = raw * parameterScale(key, this.config);
     }
     const outputs = await this.readOutputs();
-    result.userPressure = outputs[2] * pressureScale(this.config.pressureUnit);
+    if (!this.isStandbyHeld(outputs, result.standby)) this.manualPressureRaw = outputs[2];
+    result.userPressure = (this.manualPressureRaw ?? outputs[2]) * pressureScale(this.config.pressureUnit);
     this.state.parameters = {
       ...result,
       price: this.price,
@@ -492,6 +604,7 @@ export class DeviceService {
       try {
         await this.readParameters();
         await this.poll();
+        this.schedule();
         return this.snapshot();
       } catch (error) {
         this.state.parameters = null;
@@ -526,7 +639,7 @@ export class DeviceService {
       try {
         // Apply a parameter set only in manual mode; the entire set is not atomic.
         const outputs = await this.readOutputs();
-        if (outputs[0] & CONTROL.autoMode)
+        if (outputs[0] & CONTROL.autoMode || this.isStandbyHeld(outputs))
           throw new DeviceError(
             "Switch to manual mode before applying device parameters",
             "AUTO_MODE",
@@ -556,6 +669,7 @@ export class DeviceService {
         }
         const userRaw = toRaw("userPressure", body.userPressure);
         await this.writeOutputs(2, [userRaw]);
+        this.manualPressureRaw = userRaw;
         await this.maskedControl(CONTROL.userPressureSelect, CONTROL.userPressureSelect);
         this.price = body.price;
         this.leakLimit = body.leakLimit;

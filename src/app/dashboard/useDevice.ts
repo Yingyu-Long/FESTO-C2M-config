@@ -174,7 +174,6 @@ export function useDevice(
     enabled: backend?.controls?.enabled ?? false,
     manualOpen: backend?.controls?.manualOpen ?? false,
     valveOpen: backend?.telemetry?.valveOpen ?? false,
-    setEnabled: (value: boolean) => handle(command("enabled", value)),
     setManualOpen: (value: boolean) => handle(command("valve", value)),
     samples: liveSamples,
     dataReady: !!backend?.fresh && liveSamples.length > 0,
