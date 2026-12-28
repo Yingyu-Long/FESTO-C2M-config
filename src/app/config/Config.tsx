@@ -21,18 +21,15 @@ function ConsumptionSwitch({
   device,
   notify,
   language,
-  mode,
 }: {
   device: DeviceController;
   notify: (message: string) => void;
   language: Language;
-  mode: "measurement" | "bits";
 }) {
   const zh = language === "zh";
   const telemetry = device.backend?.telemetry;
   const connected = device.backend?.status === "connected";
   const consumptionRunning = telemetry?.consumptionRunning ?? false;
-  const is32Bit = (telemetry?.consumptionBits ?? 16) === 32;
 
   async function run(operation: () => Promise<unknown>) {
     try {
@@ -42,30 +39,14 @@ function ConsumptionSwitch({
     }
   }
 
-  const isMeasurement = mode === "measurement";
-  const enabled = isMeasurement ? consumptionRunning : is32Bit;
-  const label = isMeasurement
+  const label = zh ? "耗气量累计" : "Consumption measurement";
+  const description = consumptionRunning
     ? zh
-      ? "耗气量累计"
-      : "Consumption measurement"
+      ? "正在累计"
+      : "Running"
     : zh
-      ? "32位耗气量"
-      : "32-bit consumption";
-  const description = isMeasurement
-    ? consumptionRunning
-      ? zh
-        ? "正在累计"
-        : "Running"
-      : zh
-        ? "已停止"
-        : "Stopped"
-    : is32Bit
-      ? zh
-        ? "已启用，精度更高"
-        : "Enabled, higher precision"
-      : zh
-        ? "当前16位，范围有限"
-        : "Currently 16-bit, limited range";
+      ? "已停止"
+      : "Stopped";
 
   return (
     <div className="consumption-switch-row">
@@ -75,17 +56,13 @@ function ConsumptionSwitch({
       </div>
       <button
         type="button"
-        className={`switch ${enabled ? "on" : ""}`}
+        className={`switch ${consumptionRunning ? "on" : ""}`}
         role="switch"
         aria-label={label}
-        aria-checked={enabled}
-        disabled={
-          !device.canControl || !connected || (!isMeasurement && is32Bit)
-        }
+        aria-checked={consumptionRunning}
+        disabled={!device.canControl || !connected}
         onClick={() => {
-          if (isMeasurement && !consumptionRunning)
-            void run(device.startConsumption);
-          if (!isMeasurement && !is32Bit) void run(device.select32Bit);
+          if (!consumptionRunning) void run(device.startConsumption);
         }}
       >
         <span />
@@ -218,15 +195,6 @@ export default function Config({ notify, language, device }: ConfigProps) {
                     device={device}
                     notify={notify}
                     language={language}
-                    mode="measurement"
-                  />
-                )}
-                {f.key === "leakLimit" && (
-                  <ConsumptionSwitch
-                    device={device}
-                    notify={notify}
-                    language={language}
-                    mode="bits"
                   />
                 )}
               </div>

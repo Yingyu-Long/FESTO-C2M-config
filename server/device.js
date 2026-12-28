@@ -429,7 +429,6 @@ export class DeviceService {
         "reset-timer",
         "reset-consumption",
         "release-reset",
-        "consumption-32",
       ];
       if (!allowed.includes(action))
         throw new DeviceError("Unknown control action");
@@ -472,23 +471,6 @@ export class DeviceService {
             CONTROL.consumptionRun, value ? CONTROL.consumptionRun : 0,
           );
         if (action === "release-reset") await this.maskedControl(PULSE_MASK, 0);
-        if (action === "consumption-32") {
-          await this.writeOutputs(1, [CONSUMPTION_32_SELECTION]);
-          const end = Date.now() + this.config.timeout;
-          do {
-            const data = this.decodeWords(
-              await this.client.read(this.config.inputBase + 4, 1),
-            );
-            if (data[0] === CONSUMPTION_32_SELECTION) break;
-            if (Date.now() >= end)
-              throw new DeviceError(
-                "Optional input selection not confirmed",
-                "FEEDBACK_MISMATCH",
-                502,
-              );
-            await delay(30);
-          } while (Date.now() <= end);
-        }
         if (action === "reset-timer" && this.state.controls.mode === "auto") {
           await this.restartAutomaticTimer();
         } else if (action === "reset-timer" || action === "reset-consumption") {

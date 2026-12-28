@@ -167,7 +167,6 @@ export function useDevice(
     refreshParameters: () => perform("/parameters/read", {}),
     releaseReset: () => command("release-reset"),
     startConsumption: () => command("consumption-run", true),
-    select32Bit: () => command("consumption-32"),
     mode:
       backend?.controls?.mode ??
       ((backend?.telemetry?.stateCode ?? 0) >= 8 ? "auto" : "user"),

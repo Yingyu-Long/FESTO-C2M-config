@@ -49,8 +49,8 @@ export default function Modbus({ notify, language, device }: ModbusProps) {
       ? "通讯映射尚未加载，请检查设备配置文件。"
       : "Communication mapping is missing. Check the device configuration file.",
     CONSUMPTION_SATURATED: zh
-      ? "16 位耗气量已达上限，请先记录数据，再重置或启用32位读取。"
-      : "16-bit consumption is saturated. Record the value before resetting or selecting 32-bit data.",
+      ? "16 位耗气量已达上限，请先记录数据，再重置。"
+      : "16-bit consumption is saturated. Record the value before resetting.",
     CONSUMPTION_STOPPED: zh
       ? "耗气量累计已停止。"
       : "Consumption measurement is stopped.",

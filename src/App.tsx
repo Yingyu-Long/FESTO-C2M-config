@@ -107,8 +107,8 @@ export default function App() {
         </div>
 
         {(!device.dataReady ||
-          device.apiError ||
-          device.backend?.warnings.length) && (
+          Boolean(device.apiError) ||
+          (device.backend?.warnings.length ?? 0) > 0) && (
           <div className="device-notice" role="status">
             {device.apiError ||
               connectionNotice(
