@@ -30,6 +30,8 @@ class FakeTransport {
     this.pendingAutoReads = 0;
     this.appliedPressures = [];
     this.closed = false;
+    this.diagnostic = { 8: 0, 17: 1, 19: 40, 21: 6000, 23: 3000 };
+    this.diagnosticInputWords = [0, 0];
     this.setStatus(8, 1);
   }
 
@@ -56,6 +58,11 @@ class FakeTransport {
       this.events.push({ type: "read", address, words: this.outputs.slice(0, count) });
       return this.outputs.slice(0, count);
     }
+    if (this.config.diagnosticInput !== null && address === this.config.diagnosticInput) {
+      const words = this.diagnosticInputWords.slice(0, count);
+      this.events.push({ type: "read", address, words });
+      return words;
+    }
     const offset = address - this.config.inputBase;
     assert.ok(offset >= 0 && offset + count <= this.inputs.length);
     if (offset === 0 && this.pendingUserReads > 0 && --this.pendingUserReads === 0)
@@ -68,6 +75,18 @@ class FakeTransport {
   }
 
   async write(address, words) {
+    if (this.config.diagnosticOutput !== null && address === this.config.diagnosticOutput) {
+      const [command, value] = words;
+      this.writes.push({ offset: "diagnostic", words: [...words] });
+      if (!(command & 0x8000)) {
+        this.diagnosticInputWords = [0, 0];
+      } else {
+        const offset = (command & 0x1fff) - 4828;
+        if (command & 0x2000) this.diagnostic[offset] = value;
+        this.diagnosticInputWords = [0x8000, this.diagnostic[offset] ?? 0];
+      }
+      return;
+    }
     const offset = address - this.config.outputBase;
     assert.ok(offset >= 0 && offset + words.length <= this.outputs.length);
     this.writes.push({ offset, words: [...words] });
@@ -476,4 +495,76 @@ test("hold command echo failure is surfaced without claiming standby was held", 
   await assert.rejects(service.poll(), { code: "FEEDBACK_MISMATCH" });
   assert.equal(transport.outputs[0], UNRELATED | AUTO);
   assert.notEqual(service.state.controls.standbyHeld, true);
+});
+
+test("applying parameters is rejected in automatic mode and during held standby", async (t) => {
+  const autoFixture = fixture(t, {
+    config: { diagnosticInput: 400, diagnosticOutput: 500 },
+  });
+  await autoFixture.service.poll();
+  await assert.rejects(
+    autoFixture.service.applyParameters({
+      threshold: 75,
+      delay: 5,
+      normal: 6.5,
+      standby: 3.5,
+      userPressure: 5.5,
+      price: 0.2,
+      leakLimit: 0.25,
+    }),
+    { code: "AUTO_MODE", status: 409 },
+  );
+  assert.equal(autoFixture.transport.diagnostic[19], 40);
+
+  const heldFixture = await enterHold(t, {
+    config: { diagnosticInput: 400, diagnosticOutput: 500 },
+  });
+  await assert.rejects(
+    heldFixture.service.applyParameters({
+      threshold: 40,
+      delay: 1,
+      normal: 6,
+      standby: 3.5,
+      userPressure: 5.5,
+      price: 0.12,
+      leakLimit: 0.1,
+    }),
+    { code: "AUTO_MODE", status: 409 },
+  );
+  assert.equal(heldFixture.transport.outputs[2], 3000);
+});
+
+test("applying parameters in user mode updates device registers and clears autoEnable", async (t) => {
+  const { service, transport } = fixture(t, {
+    word: UNRELATED | 0x20, // Am.0.5 (autoEnable) asserted while Am.0.1=0
+    config: { diagnosticInput: 400, diagnosticOutput: 500 },
+  });
+  transport.setStatus(4, 0);
+  await service.poll();
+  const result = await service.applyParameters({
+    threshold: 75,
+    delay: 5,
+    normal: 6.5,
+    standby: 3.5,
+    userPressure: 5.2,
+    price: 0.2,
+    leakLimit: 0.25,
+  });
+  assert.equal(result.controls.mode, "user");
+  assert.equal(transport.outputs[0] & (0x02 | 0x20), 0);
+  assert.equal(transport.outputs[0] & 0x18, 0x18);
+  assert.equal(transport.outputs[2], 5200);
+  assert.equal(transport.diagnostic[19], 75);
+  assert.equal(transport.diagnostic[17], 5);
+  assert.equal(transport.diagnostic[21], 6500);
+  assert.equal(transport.diagnostic[23], 3500);
+  assert.deepEqual(result.parameters, {
+    threshold: 75,
+    delay: 5,
+    normal: 6.5,
+    standby: 3.5,
+    userPressure: 5.2,
+    price: 0.2,
+    leakLimit: 0.25,
+  });
 });

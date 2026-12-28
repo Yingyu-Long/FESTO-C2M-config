@@ -94,6 +94,26 @@ export default function Config({ notify, language, device }: ConfigProps) {
   }
   const [error, setError] = useState("");
   const copy = translations[language].config;
+  const connected = device.backend?.status === "connected";
+  const notice = !connected
+    ? language === "zh"
+      ? "请先在设备连接页连接设备后再读取或应用参数。"
+      : "Connect the device on the connection page before reading or applying parameters."
+    : !device.backend?.canConfigure
+      ? language === "zh"
+        ? "当前连接暂不可写入参数，请检查设备连接页状态警告、写入权限及诊断映射。"
+        : "Parameter writes are currently unavailable. Check connection warnings, write permissions, and diagnostic mapping."
+      : !device.backend.parameters
+        ? language === "zh"
+          ? "请先点击右上角“读取设备参数”同步当前设备参数。"
+          : "Click \"Read from device\" in the top right to load device parameters first."
+        : device.mode === "auto"
+          ? language === "zh"
+            ? "当前处于自动模式，按手册要求请先切回手动模式后再应用参数。"
+            : "Device is in automatic mode. Switch to manual mode before applying changes."
+          : language === "zh"
+            ? "已读取设备参数且处于手动模式，修改数值后即可应用。"
+            : "Device parameters loaded in manual mode. Edit any value to apply changes.";
   if (!device.settingsReady)
     return (
       <Panel title={copy.title}>
@@ -160,11 +180,7 @@ export default function Config({ notify, language, device }: ConfigProps) {
           </button>
         }
       >
-        <p className="device-notice">
-          {language === "zh"
-            ? "先读取设备参数，切换手动模式后再应用修改。"
-            : "Read device parameters first. Switch to manual mode before applying changes."}
-        </p>
+        <p className="device-notice">{notice}</p>
         <form onSubmit={saveParameters}>
           <div className="form-grid">
             {configFields.map((f) => (

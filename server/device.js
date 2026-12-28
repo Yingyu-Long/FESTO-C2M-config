@@ -619,7 +619,7 @@ export class DeviceService {
       if (!Number.isInteger(body.delay) || body.normal <= body.standby)
         throw new DeviceError("Invalid delay/threshold or pressure order");
       try {
-        // Apply a parameter set only in manual mode; the entire set is not atomic.
+        // Per MSE6-C2M manual 10.6.1, parameterize only in user mode (Am.0.1=0, Am.0.5=0).
         const outputs = await this.readOutputs();
         if (outputs[0] & CONTROL.autoMode || this.isStandbyHeld(outputs))
           throw new DeviceError(
@@ -636,11 +636,13 @@ export class DeviceService {
           body.normal <= old.standby
             ? ["standby", "normal"]
             : ["normal", "standby"];
+        let wroteModuleParam = false;
         for (const key of ["threshold", "delay", ...pressureKeys]) {
           const offset = PARAMETER_OFFSETS[key];
           const raw = toRaw(key, body[key]);
           if (raw !== toRaw(key, old[key])) {
             await this.systemByte(offset, raw, true);
+            wroteModuleParam = true;
             if ((await this.readWord(offset)) !== raw)
               throw new DeviceError(
                 `Parameter readback mismatch: ${key}`,
@@ -649,14 +651,20 @@ export class DeviceService {
               );
           }
         }
+        // Per MSE6-C2M manual 10.2, allow up to 30 ms for updated parameters to settle.
+        if (wroteModuleParam) await delay(30);
         const userRaw = toRaw("userPressure", body.userPressure);
         await this.writeOutputs(2, [userRaw]);
         this.manualPressureRaw = userRaw;
-        await this.maskedControl(CONTROL.userPressureSelect, CONTROL.userPressureSelect);
+        await this.maskedControl(
+          CONTROL.autoMode | CONTROL.autoEnable | CONTROL.userPressureSelect,
+          CONTROL.userPressureSelect,
+        );
         this.price = body.price;
         this.leakLimit = body.leakLimit;
         await this.readParameters();
         await this.poll();
+        this.schedule();
         return this.snapshot();
       } catch (error) {
         this.state.parameters = null;
