@@ -150,7 +150,7 @@ export function useDevice(
   async function disconnect() {
     await perform("/disconnect", {});
   }
-  async function applyParameters(next: Parameters) {
+  async function applyParameters(next: Partial<Parameters>) {
     await perform("/parameters", next);
   }
   return {

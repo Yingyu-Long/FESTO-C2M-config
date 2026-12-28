@@ -41,13 +41,13 @@ export default function ManualPressureSetting({
       return;
     }
     try {
-      const latestParameters = parameters ?? (await device.refreshParameters()).parameters;
-      if (!latestParameters) {
+      const currentParameters = parameters ?? (await device.refreshParameters()).parameters;
+      if (!currentParameters) {
         throw new Error(language === "zh"
           ? "未能读取设备参数，请重试。"
           : "Could not read device parameters. Please try again.");
       }
-      await device.applyParameters({ ...latestParameters, userPressure: pressure });
+      await device.applyParameters({ userPressure: pressure });
       setDraft(null);
       setError("");
       notify(copy.applied);

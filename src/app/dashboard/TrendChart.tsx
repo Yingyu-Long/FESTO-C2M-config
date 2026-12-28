@@ -110,7 +110,7 @@ export default function TrendChart({
               {i}s
             </text>
           ))}
-        </svg>
+        </svg> 
       </div>
       <div className="chart-footer">
         <span>

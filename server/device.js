@@ -608,16 +608,25 @@ export class DeviceService {
         price: [0, 100],
         leakLimit: [0.01, 10],
       };
-      for (const [key, [min, max]] of Object.entries(fields))
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        throw new DeviceError("Invalid parameter request");
+      const submittedKeys = Object.keys(body);
+      if (submittedKeys.length === 0)
+        throw new DeviceError("No parameters provided");
+      for (const key of submittedKeys) {
+        const range = Object.prototype.hasOwnProperty.call(fields, key)
+          ? fields[key]
+          : null;
+        if (!range) throw new DeviceError(`Invalid parameter: ${key}`);
+        const [min, max] = range;
         if (
-          typeof body?.[key] !== "number" ||
+          typeof body[key] !== "number" ||
           !Number.isFinite(body[key]) ||
           body[key] < min ||
           body[key] > max
         )
           throw new DeviceError(`Invalid parameter: ${key}`);
-      if (!Number.isInteger(body.delay) || body.normal <= body.standby)
-        throw new DeviceError("Invalid delay/threshold or pressure order");
+      }
       try {
         // Per MSE6-C2M manual 10.6.1, parameterize only in user mode (Am.0.1=0, Am.0.5=0).
         const outputs = await this.readOutputs();
@@ -628,18 +637,28 @@ export class DeviceService {
             409,
           );
         const old = await this.readParameters();
+        const next = { ...old, ...body };
+        if (!Number.isInteger(next.delay) || next.normal <= next.standby)
+          throw new DeviceError("Invalid delay/threshold or pressure order");
         const toRaw = (key, value) =>
           Math.round(value / parameterScale(key, this.config));
-        if (toRaw("normal", body.normal) <= toRaw("standby", body.standby))
+        if (toRaw("normal", next.normal) <= toRaw("standby", next.standby))
           throw new DeviceError("Pressure values round to an invalid order");
         const pressureKeys =
-          body.normal <= old.standby
+          next.normal <= old.standby
             ? ["standby", "normal"]
             : ["normal", "standby"];
+        const moduleKeys = [
+          ...(submittedKeys.includes("threshold") ? ["threshold"] : []),
+          ...(submittedKeys.includes("delay") ? ["delay"] : []),
+          ...(submittedKeys.includes("normal") || submittedKeys.includes("standby")
+            ? pressureKeys.filter((key) => submittedKeys.includes(key))
+            : []),
+        ];
         let wroteModuleParam = false;
-        for (const key of ["threshold", "delay", ...pressureKeys]) {
+        for (const key of moduleKeys) {
           const offset = PARAMETER_OFFSETS[key];
-          const raw = toRaw(key, body[key]);
+          const raw = toRaw(key, next[key]);
           if (raw !== toRaw(key, old[key])) {
             await this.systemByte(offset, raw, true);
             wroteModuleParam = true;
@@ -653,15 +672,17 @@ export class DeviceService {
         }
         // Per MSE6-C2M manual 10.2, allow up to 30 ms for updated parameters to settle.
         if (wroteModuleParam) await delay(30);
-        const userRaw = toRaw("userPressure", body.userPressure);
-        await this.writeOutputs(2, [userRaw]);
-        this.manualPressureRaw = userRaw;
-        await this.maskedControl(
-          CONTROL.autoMode | CONTROL.autoEnable | CONTROL.userPressureSelect,
-          CONTROL.userPressureSelect,
-        );
-        this.price = body.price;
-        this.leakLimit = body.leakLimit;
+        if (submittedKeys.includes("userPressure")) {
+          const userRaw = toRaw("userPressure", next.userPressure);
+          await this.writeOutputs(2, [userRaw]);
+          this.manualPressureRaw = userRaw;
+          await this.maskedControl(
+            CONTROL.autoMode | CONTROL.autoEnable | CONTROL.userPressureSelect,
+            CONTROL.userPressureSelect,
+          );
+        }
+        if (submittedKeys.includes("price")) this.price = next.price;
+        if (submittedKeys.includes("leakLimit")) this.leakLimit = next.leakLimit;
         await this.readParameters();
         await this.poll();
         this.schedule();

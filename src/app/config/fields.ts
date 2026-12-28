@@ -21,7 +21,7 @@ export const fields: {
   {
     key: "delay",
     title: "自动控制延迟",
-    titleEn: "Automatic control delay",
+    titleEn: "Delay Timer",
     unit: "min",
     min: 0,
     max: 65535,
@@ -30,7 +30,7 @@ export const fields: {
   {
     key: "normal",
     title: "正常工作压力",
-    titleEn: "Normal operating pressure",
+    titleEn: "Operating Pressure",
     unit: "bar",
     min: 2.5,
     max: 10,

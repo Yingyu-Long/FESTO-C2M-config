@@ -145,7 +145,10 @@ export default function Config({ notify, language, device }: ConfigProps) {
       return;
     }
     try {
-      await applyParameters(next);
+      const patch = Object.fromEntries(
+        configFields.map((field) => [field.key, next[field.key]]),
+      ) as Partial<Parameters>;
+      await applyParameters(patch);
       clearDraft();
       setError("");
       notify(copy.applied);
